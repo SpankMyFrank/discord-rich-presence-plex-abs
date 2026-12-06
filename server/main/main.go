@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"drpp/server/api"
+	"drpp/server/audiobookshelf"
 	"drpp/server/cache"
 	"drpp/server/config"
 	"drpp/server/discord"
@@ -55,6 +56,7 @@ func main() {
 		logger.Fatal(err, "Failed to load config")
 	}
 	configController := config.NewController(configService)
+	absController := audiobookshelf.NewController(configService)
 	cfg := configService.Config()
 
 	cacheService, err := cache.NewService(cacheFilePath)
@@ -71,11 +73,20 @@ func main() {
 
 	var server *api.Server
 	var mediatorService *mediator.Service
+	var currentMediator atomic.Pointer[mediator.Service]
 	setup := func(cfg config.Config, setupServer bool) {
 		logger.EnableDebugOutput.Store(cfg.Logger.EnableDebugOutput)
 		if !disableWebUi && setupServer {
 			server = api.NewServer(shutdownCtx, fmt.Sprintf("%s:%d", cfg.Web.BindAddress, cfg.Web.BindPort), web.BuildOutput, devMode, cfg.Web.AllowedNetworks, cfg.Web.TrustedProxies)
 			configController.RegisterRoutes(server)
+			absController.RegisterRoutes(server)
+			api.RegisterRoute(server, func(ctx context.Context, _ any) (mediator.PresenceStatus, error) {
+				current := currentMediator.Load()
+				if current == nil {
+					return mediator.PresenceStatus{ActiveSource: "idle"}, nil
+				}
+				return current.Status(), nil
+			}, http.MethodGet, "status", http.StatusOK)
 			server.RegisterCustomRoute(logger.SseHandler, http.MethodGet, "logs")
 			go func(server *api.Server) {
 				if err := server.Start(); err != nil && !errors.Is(err, http.ErrServerClosed) {
@@ -106,8 +117,12 @@ func main() {
 				plexServices = append(plexServices, plex.NewService(user.Token.Value(), server, fatalShutdown))
 			}
 		}
-		if len(plexServices) == 0 {
-			logger.Warning("No active Plex servers found. Add a Plex user and server to finish setting up.")
+		var absService *audiobookshelf.Service
+		if cfg.Audiobookshelf.Enabled {
+			absService = audiobookshelf.NewService(cfg.Audiobookshelf)
+		}
+		if len(plexServices) == 0 && absService == nil {
+			logger.Warning("No active Plex servers or Audiobookshelf server configured. Configure at least one source to finish setting up.")
 		}
 		var imageService mediator.ImageService
 		switch {
@@ -123,11 +138,14 @@ func main() {
 		mediatorService = mediator.NewService(
 			discordService,
 			plexServices,
+			absService,
 			cacheService,
 			imageService,
 			cfg.Images,
 			cfg.Discord,
+			cfg.Audiobookshelf,
 		)
+		currentMediator.Store(mediatorService)
 		mediatorService.Start() //nolint:contextcheck
 	}
 	setup(cfg, true)

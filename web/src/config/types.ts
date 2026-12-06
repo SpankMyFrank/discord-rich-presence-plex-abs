@@ -5,6 +5,7 @@ export interface Config {
 	discord: Discord;
 	images: Images;
 	plex: Plex;
+	audiobookshelf: Audiobookshelf;
 }
 
 export interface Web {
@@ -118,4 +119,38 @@ export interface Server {
 	requestTimeoutSeconds: number;
 	retryIntervalSeconds: number;
 	maxRetriesBeforeExit: number;
+}
+
+export interface Audiobookshelf {
+	enabled: boolean;
+	serverUrl: string;
+	apiToken: string;
+	username: string;
+	discordClientId: string;
+	pollIntervalSeconds: number;
+	staleTimeoutSeconds: number;
+	audiobookTimerMode: "chapter" | "full";
+}
+
+export interface AudiobookshelfTestRequest {
+	serverUrl: string;
+	apiToken: string;
+	username: string;
+}
+
+export interface AudiobookshelfTestResponse {
+	ok: boolean;
+	username: string;
+	userId: string;
+	openSessionsCount: number;
+	activeSession: string;
+}
+
+export interface PresenceStatus {
+	activeSource: "plex" | "audiobookshelf" | "idle";
+	plexActive: boolean;
+	absActive: boolean;
+	absEnabled: boolean;
+	summary: string;
+	clientName?: string;
 }

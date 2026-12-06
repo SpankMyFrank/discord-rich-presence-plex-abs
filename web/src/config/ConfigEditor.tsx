@@ -1,5 +1,5 @@
 import { getDefaultValueForSchema } from "@/common/schema";
-import { getConfig, putConfig } from "@/config/api";
+import { getConfig, getPresenceStatus, putConfig, testAudiobookshelfConnection } from "@/config/api";
 import { AutostartSwitch } from "@/config/AutostartSwitch";
 import { FormFields } from "@/config/FormFields";
 import { configSchema } from "@/config/schema";
@@ -7,9 +7,9 @@ import { TemplateModalProvider } from "@/config/TemplateModalProvider";
 import { type Config } from "@/config/types";
 import { usePlexAuth } from "@/plex/PlexAuthContext";
 import { PlexAuthProvider } from "@/plex/PlexAuthProvider";
-import { Alert, Button, Divider, Flex, Paper, Skeleton, Text, Title } from "@mantine/core";
+import { Alert, Badge, Button, Divider, Flex, Paper, Skeleton, Text, Title } from "@mantine/core";
 import { notifications } from "@mantine/notifications";
-import { IconAlertTriangle, IconInfoCircle, IconPlus } from "@tabler/icons-react";
+import { IconAlertTriangle, IconInfoCircle, IconPlugConnected, IconPlus } from "@tabler/icons-react";
 import { useMutation, useQuery } from "@tanstack/react-query";
 import { type FieldPath, useForm, useWatch } from "react-hook-form";
 
@@ -100,17 +100,75 @@ function Form({ config }: { config: Config }) {
 		plexAuth(addUser);
 	}
 
-	const noServers = useWatch({ control, name: "plex.users", compute: (users) => users.length === 0 || users.every((user) => user.servers.length === 0) });
+	const noPlexServers = useWatch({ control, name: "plex.users", compute: (users) => users.length === 0 || users.every((user) => user.servers.length === 0) });
+	const absEnabled = useWatch({ control, name: "audiobookshelf.enabled" });
+	const noServers = noPlexServers && !absEnabled;
+
+	const presenceStatus = useQuery({
+		queryKey: ["presenceStatus"],
+		queryFn: getPresenceStatus,
+		refetchInterval: 5000,
+	});
+
+	const testAbs = useMutation({
+		mutationKey: ["testAbs"],
+		mutationFn: () =>
+			testAudiobookshelfConnection({
+				serverUrl: getValues("audiobookshelf.serverUrl"),
+				apiToken: getValues("audiobookshelf.apiToken"),
+				username: getValues("audiobookshelf.username"),
+			}),
+		onSuccess: (res) => {
+			notifications.show({
+				color: "green",
+				title: `Audiobookshelf connected as ${res.username}`,
+				message: `${res.openSessionsCount} open session(s) — ${res.activeSession}`,
+			});
+		},
+		onError: (error) => {
+			notifications.show({
+				color: "red",
+				title: "Audiobookshelf connection test failed",
+				message: error.message,
+			});
+		},
+	});
 
 	return (
 		<Flex component="form" direction="column" onSubmit={submitForm} w="50%">
-			<Flex align="center" gap="md" p="md">
+			<Flex align="center" gap="md" p="md" wrap="wrap">
 				<Title order={4}>Configuration</Title>
 				<Divider orientation="vertical" />
 				<Button disabled={!formState.isDirty} loading={formState.isSubmitting || setConfig.isPending} type="submit">
 					Save
 				</Button>
+				<Button
+					leftSection={<IconPlugConnected size={16} />}
+					loading={testAbs.isPending}
+					onClick={() => {
+						testAbs.mutate();
+					}}
+					type="button"
+					variant="light"
+				>
+					Test ABS
+				</Button>
 				<AutostartSwitch />
+				{presenceStatus.data && (
+					<Badge
+						color={presenceStatus.data.activeSource === "plex" ? "yellow" : presenceStatus.data.activeSource === "audiobookshelf" ? "orange" : "gray"}
+						ml="auto"
+						variant="light"
+					>
+						{presenceStatus.data.activeSource === "plex"
+							? presenceStatus.data.absActive
+								? "Plex Active (ABS Standby)"
+								: "Plex Active"
+							: presenceStatus.data.activeSource === "audiobookshelf"
+								? `ABS Active${presenceStatus.data.clientName ? ` · ${presenceStatus.data.clientName}` : ""}`
+								: "Idle"}
+					</Badge>
+				)}
 			</Flex>
 			{noServers && (
 				<Paper mb="md" ml="md" p="md" radius="md" style={{ alignSelf: "flex-start" }} withBorder>

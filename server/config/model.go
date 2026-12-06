@@ -17,7 +17,8 @@ type Config struct {
 	Logger  Logger  `yaml:"logger" json:"logger"`
 	Discord Discord `yaml:"discord" json:"discord"`
 	Images  Images  `yaml:"images" json:"images"`
-	Plex    Plex    `yaml:"plex" json:"plex"`
+	Plex           Plex           `yaml:"plex" json:"plex"`
+	Audiobookshelf Audiobookshelf `yaml:"audiobookshelf" json:"audiobookshelf"`
 }
 
 type Web struct {
@@ -131,6 +132,18 @@ type Server struct {
 	RequestTimeoutSeconds int      `yaml:"requestTimeoutSeconds" json:"requestTimeoutSeconds" validate:"min=1"`
 	RetryIntervalSeconds  int      `yaml:"retryIntervalSeconds" json:"retryIntervalSeconds" validate:"min=1"`
 	MaxRetriesBeforeExit  int      `yaml:"maxRetriesBeforeExit" json:"maxRetriesBeforeExit" validate:"min=-1"`
+}
+
+
+type Audiobookshelf struct {
+	Enabled             bool          `yaml:"enabled" json:"enabled"`
+	ServerUrl           string        `yaml:"serverUrl" json:"serverUrl" validate:"required_if=Enabled true,omitempty,http_url"`
+	ApiToken            crypto.String `yaml:"apiToken" json:"apiToken" validate:"required_if=Enabled true"`
+	Username            string        `yaml:"username" json:"username"`
+	DiscordClientId     string        `yaml:"discordClientId" json:"discordClientId"`
+	PollIntervalSeconds int           `yaml:"pollIntervalSeconds" json:"pollIntervalSeconds" validate:"min=5"`
+	StaleTimeoutSeconds int           `yaml:"staleTimeoutSeconds" json:"staleTimeoutSeconds" validate:"min=15"`
+	AudiobookTimerMode  string        `yaml:"audiobookTimerMode" json:"audiobookTimerMode" validate:"oneof=chapter full"`
 }
 
 var validate = validator.New(validator.WithRequiredStructEnabled())

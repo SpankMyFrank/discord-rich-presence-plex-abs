@@ -352,6 +352,58 @@ export const configSchema: ObjectSchema<Config> = {
 				},
 			},
 		},
+		audiobookshelf: {
+			type: "object",
+			label: "Audiobookshelf Settings",
+			description: "Displays active Audiobookshelf podcasts and audiobooks on Discord whenever Plex is idle (Plex always takes priority).",
+			fields: {
+				enabled: {
+					type: "boolean",
+					label: "Enabled",
+					defaultValue: false,
+				},
+				serverUrl: {
+					type: "string",
+					label: "Server URL",
+					description: "Base URL of your Audiobookshelf server. Example: http://192.168.1.50:13378",
+				},
+				apiToken: {
+					type: "string",
+					label: "Admin API Token",
+					description: "Audiobookshelf Admin API token (Settings > API Keys) required to read /api/users/online.",
+					masked: true,
+				},
+				username: {
+					type: "string",
+					label: "Target Username",
+					description: "Optional Audiobookshelf username to monitor (e.g. spanks). Leave blank to match the API token owner.",
+				},
+				discordClientId: {
+					type: "string",
+					label: "Custom Discord Application ID (Optional)",
+					description: "Leave blank to reuse DRPP's built-in Discord app (zero Discord Developer Portal setup). Only set if you want a custom App ID.",
+				},
+				pollIntervalSeconds: {
+					type: "number",
+					label: "Poll Interval (Seconds)",
+					description: "How often to poll Audiobookshelf for active listening sessions (minimum 5 seconds).",
+					defaultValue: 15,
+				},
+				staleTimeoutSeconds: {
+					type: "number",
+					label: "Stale Session Timeout (Seconds)",
+					description: "Seconds without a sync update before an open session is treated as paused/stopped and cleared from Discord.",
+					defaultValue: 60,
+				},
+				audiobookTimerMode: {
+					type: "autocomplete",
+					label: "Audiobook Progress Timer Mode",
+					description: 'Progress bar scope for audiobooks with chapters ("chapter" or "full"). Podcasts always use full episode duration.',
+					options: ["chapter", "full"],
+					defaultValue: "chapter",
+				},
+			},
+		},
 	},
 };
 

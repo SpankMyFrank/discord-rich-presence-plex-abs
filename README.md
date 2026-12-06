@@ -1,3 +1,5 @@
+> **Unofficial Fork (December 2026):** Modified fork of [phin05/discord-rich-presence-plex](https://github.com/phin05/discord-rich-presence-plex) adding Audiobookshelf podcast and audiobook Rich Presence support (with Plex priority). Licensed under GNU AGPLv3.
+
 # Discord Rich Presence for Plex
 
 Discord Rich Presence for Plex (DRPP) is an application that displays your [Plex](https://www.plex.tv/) status on [Discord](https://discord.com/) using [Rich Presence](https://docs.discord.com/developers/rich-presence/overview).

@@ -46,7 +46,8 @@ var ipcPipeBase = func() string {
 }()
 
 type Service struct {
-	clientId   string
+	defaultClientId string
+	clientId        string
 	pipes      []string
 	conn       net.Conn
 	connected  bool
@@ -77,7 +78,8 @@ func NewService(clientId string, pipeNumber int, rateLimit int, ipcTimeoutSecond
 		}
 	}
 	return &Service{
-		clientId:   clientId,
+		defaultClientId: clientId,
+		clientId:        clientId,
 		pipes:      pipes,
 		rateLimit:  rateLimit,
 		ipcTimeout: time.Duration(ipcTimeoutSeconds) * time.Second,
@@ -85,8 +87,23 @@ func NewService(clientId string, pipeNumber int, rateLimit int, ipcTimeoutSecond
 }
 
 func (s *Service) SetActivity(activity *Activity) error {
+	return s.SetActivityForClient("", activity)
+}
+
+func (s *Service) SetActivityForClient(clientId string, activity *Activity) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	targetClientId := clientId
+	if targetClientId == "" {
+		targetClientId = s.defaultClientId
+	}
+	if s.clientId != targetClientId {
+		if s.connected {
+			logger.Info("Switching Discord client ID from %q to %q", s.clientId, targetClientId)
+			s.disconnect()
+		}
+		s.clientId = targetClientId
+	}
 	now := time.Now()
 	var callsInRange []time.Time
 	cutoff := now.Add(-rateLimitWindow)

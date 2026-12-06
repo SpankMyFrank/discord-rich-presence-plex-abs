@@ -98,5 +98,11 @@ func newDefaultConfig() Config {
 				},
 			},
 		},
+		Audiobookshelf: Audiobookshelf{
+			Enabled:             false,
+			PollIntervalSeconds: 15,
+			StaleTimeoutSeconds: 60,
+			AudiobookTimerMode:  "chapter",
+		},
 	}
 }

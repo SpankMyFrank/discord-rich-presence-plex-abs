@@ -2,6 +2,7 @@ package mediator
 
 import (
 	"context"
+	"drpp/server/audiobookshelf"
 	"drpp/server/cache"
 	"drpp/server/config"
 	"drpp/server/discord"
@@ -23,40 +24,78 @@ type ImageService interface {
 	Lifespan() time.Duration
 }
 
+type PresenceStatus struct {
+	ActiveSource string `json:"activeSource"`
+	PlexActive   bool   `json:"plexActive"`
+	AbsActive    bool   `json:"absActive"`
+	AbsEnabled   bool   `json:"absEnabled"`
+	Summary      string `json:"summary"`
+	ClientName   string `json:"clientName,omitzero"`
+}
+
 type Service struct {
 	discordService *discord.Service
 	plexServices   []*plex.Service
+	absService     *audiobookshelf.Service
 	cacheService   *cache.Service
 	imageService   ImageService
 	imagesConfig   config.Images
 	discordConfig  config.Discord
+	absConfig      config.Audiobookshelf
 
 	stateMu          sync.Mutex
 	state            string
 	stateChangedAtMs int64
 	stopTimer        *time.Timer
+	plexActive       bool
+	activeSource     string
+	activeSummary    string
+	activeClientName string
+	lastAbsActivity  *audiobookshelf.Activity
 
-	activityCh chan *plex.Activity
-	mu         sync.Mutex
-	cancel     context.CancelFunc
-	wg         sync.WaitGroup
+	activityCh    chan *plex.Activity
+	absActivityCh chan *audiobookshelf.Activity
+	mu            sync.Mutex
+	cancel        context.CancelFunc
+	wg            sync.WaitGroup
 }
 
 func NewService(
 	discordService *discord.Service,
 	plexServices []*plex.Service,
+	absService *audiobookshelf.Service,
 	cacheService *cache.Service,
 	imageService ImageService,
 	imagesConfig config.Images,
 	discordConfig config.Discord,
+	absConfig config.Audiobookshelf,
 ) *Service {
 	return &Service{
 		discordService: discordService,
 		plexServices:   plexServices,
+		absService:     absService,
 		cacheService:   cacheService,
 		imageService:   imageService,
 		imagesConfig:   imagesConfig,
 		discordConfig:  discordConfig,
+		absConfig:      absConfig,
+	}
+}
+
+func (s *Service) Status() PresenceStatus {
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	source := s.activeSource
+	if source == "" {
+		source = "idle"
+	}
+	return PresenceStatus{
+		ActiveSource: source,
+		PlexActive:   s.plexActive,
+		AbsActive:    s.lastAbsActivity != nil && s.lastAbsActivity.State == "playing",
+		AbsEnabled:   s.absService != nil,
+		Summary:      s.activeSummary,
+		ClientName:   s.activeClientName,
 	}
 }
 
@@ -67,8 +106,12 @@ func (s *Service) Start() {
 		return
 	}
 	s.activityCh = make(chan *plex.Activity, 1)
+	s.absActivityCh = make(chan *audiobookshelf.Activity, 1)
 	for _, plexService := range s.plexServices {
 		plexService.Start(s.plexCallback)
+	}
+	if s.absService != nil {
+		s.absService.Start(s.absCallback)
 	}
 	var ctx context.Context
 	ctx, s.cancel = context.WithCancel(context.Background())
@@ -76,6 +119,22 @@ func (s *Service) Start() {
 		var handlerWg sync.WaitGroup
 		var handlerCtx context.Context
 		var cancelHandler context.CancelFunc
+		runHandler := func(fn func(context.Context)) {
+			if cancelHandler != nil {
+				cancelHandler()
+				handlerWg.Wait()
+				if ctx.Err() != nil {
+					return
+				}
+			}
+			handlerWg.Add(1)
+			handlerCtx, cancelHandler = context.WithCancel(ctx) //nolint:fatcontext
+			go func(hCtx context.Context, hCancel context.CancelFunc) {
+				fn(hCtx)
+				hCancel()
+				handlerWg.Done()
+			}(handlerCtx, cancelHandler)
+		}
 		for {
 			select {
 			case <-ctx.Done():
@@ -85,13 +144,6 @@ func (s *Service) Start() {
 				if !open {
 					return
 				}
-				if cancelHandler != nil {
-					cancelHandler()
-					handlerWg.Wait()
-					if ctx.Err() != nil {
-						return
-					}
-				}
 				select {
 				case newActivity, open := <-s.activityCh:
 					if !open {
@@ -100,13 +152,24 @@ func (s *Service) Start() {
 					activity = newActivity
 				default:
 				}
-				handlerWg.Add(1)
-				handlerCtx, cancelHandler = context.WithCancel(ctx) //nolint:fatcontext
-				go func(handlerCtx context.Context, cancelHandler context.CancelFunc) {
-					s.handlePlexActivity(handlerCtx, activity)
-					cancelHandler()
-					handlerWg.Done()
-				}(handlerCtx, cancelHandler)
+				runHandler(func(hCtx context.Context) {
+					s.handlePlexActivity(hCtx, activity)
+				})
+			case absActivity, open := <-s.absActivityCh:
+				if !open {
+					return
+				}
+				select {
+				case newAbs, open := <-s.absActivityCh:
+					if !open {
+						return
+					}
+					absActivity = newAbs
+				default:
+				}
+				runHandler(func(hCtx context.Context) {
+					s.handleAbsActivity(hCtx, absActivity)
+				})
 			}
 		}
 	})
@@ -123,16 +186,33 @@ func (s *Service) Stop() {
 	for _, plexService := range s.plexServices {
 		plexService.Stop()
 	}
+	if s.absService != nil {
+		s.absService.Stop()
+	}
 	close(s.activityCh)
+	close(s.absActivityCh)
 	s.wg.Wait()
 	s.stateMu.Lock()
 	defer s.stateMu.Unlock()
+	s.lastAbsActivity = nil
 	s.stopActivity()
 }
 
 func (s *Service) stopActivity() {
 	s.state = ""
+	s.plexActive = false
 	s.clearStopTimer()
+	if s.lastAbsActivity != nil && s.lastAbsActivity.State == "playing" {
+		s.activeSource = ""
+		s.activeSummary = ""
+		s.activeClientName = ""
+		pending := s.lastAbsActivity
+		go s.absCallback(pending)
+		return
+	}
+	s.activeSource = ""
+	s.activeSummary = ""
+	s.activeClientName = ""
 	s.discordService.Disconnect()
 }
 
@@ -164,6 +244,22 @@ func (s *Service) plexCallback(activity *plex.Activity) {
 	// Send the new activity, or drop if another activity filled the channel at the same time
 	select {
 	case s.activityCh <- activity:
+	default:
+	}
+}
+
+func (s *Service) absCallback(activity *audiobookshelf.Activity) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.cancel == nil || s.absActivityCh == nil {
+		return
+	}
+	select {
+	case <-s.absActivityCh:
+	default:
+	}
+	select {
+	case s.absActivityCh <- activity:
 	default:
 	}
 }
@@ -308,15 +404,97 @@ func (s *Service) handlePlexActivity(ctx context.Context, activity *plex.Activit
 			break
 		}
 	}
-	if err := s.discordService.SetActivity(discordActivity); err != nil {
+	if err := s.discordService.SetActivityForClient(s.discordConfig.ClientId, discordActivity); err != nil {
 		logger.Error(err, "Failed to set Discord activity")
 	}
+	s.plexActive = true
+	s.activeSource = "plex"
+	s.activeSummary = discordActivity.Details
+	s.activeClientName = "Plex"
 	if activity.State == "paused" && rule.PauseTimeoutSeconds > 0 {
 		s.setStopTimer(time.Duration(rule.PauseTimeoutSeconds) * time.Second)
 	} else {
 		s.setStopTimer(time.Duration(s.discordConfig.IdleTimeoutSeconds) * time.Second)
 	}
 	s.state = activity.State
+}
+
+func (s *Service) handleAbsActivity(ctx context.Context, activity *audiobookshelf.Activity) {
+	s.stateMu.Lock()
+	if activity.State == "stopped" {
+		s.lastAbsActivity = nil
+		if s.activeSource == "audiobookshelf" && !s.plexActive {
+			s.activeSource = ""
+			s.activeSummary = ""
+			s.activeClientName = ""
+			s.discordService.Disconnect()
+		}
+		s.stateMu.Unlock()
+		return
+	}
+	s.lastAbsActivity = activity
+	if s.plexActive {
+		logger.Debug("[ABS] Plex is active, deferring Audiobookshelf presence (%s)", activity.Title)
+		s.stateMu.Unlock()
+		return
+	}
+	s.stateMu.Unlock()
+
+	var largeImage string
+	if activity.CoverPath != "" && activity.LibraryItemId != "" && activity.GetCoverUrl != nil {
+		sourceUrl, headers := activity.GetCoverUrl(activity.LibraryItemId)
+		largeImage = s.getUploadedImageUrl(ctx, "abs:"+activity.LibraryItemId, sourceUrl, headers)
+	}
+
+	stateLine := activity.Author
+	if activity.ChapterTitle != "" {
+		if stateLine != "" {
+			stateLine = stateLine + " · " + activity.ChapterTitle
+		} else {
+			stateLine = activity.ChapterTitle
+		}
+	}
+
+	largeText := activity.Author
+	if activity.ClientName != "" {
+		if largeText != "" {
+			largeText = largeText + " · " + activity.ClientName
+		} else {
+			largeText = activity.ClientName
+		}
+	}
+
+	discordActivity := &discord.Activity{
+		Name:              activityText("Audiobookshelf", 128),
+		Type:              discord.ActivityTypeListening,
+		StatusDisplayType: discord.ActivityStatusDisplayTypeState,
+		Details:           activityText(activity.Title, 128),
+		State:             activityText(stateLine, 128),
+		Assets: discord.ActivityAssets{
+			LargeImage: activityUrl(largeImage, 300),
+			LargeText:  activityText(largeText, 128),
+		},
+	}
+
+	if activity.DurationMs > 0 {
+		now := time.Now().UnixMilli()
+		discordActivity.Timestamps.StartMs = now - activity.ElapsedDurationMs
+		discordActivity.Timestamps.EndMs = now + activity.DurationMs - activity.ElapsedDurationMs
+	}
+
+	s.stateMu.Lock()
+	defer s.stateMu.Unlock()
+	if ctx.Err() != nil || s.plexActive {
+		return
+	}
+	s.clearStopTimer()
+	if err := s.discordService.SetActivityForClient(s.absConfig.DiscordClientId, discordActivity); err != nil {
+		logger.Error(err, "[ABS] Failed to set Discord activity")
+		return
+	}
+	s.activeSource = "audiobookshelf"
+	s.activeSummary = activity.Title
+	s.activeClientName = activity.ClientName
 }
 
 func activityText(text string, maxLength int) string {
